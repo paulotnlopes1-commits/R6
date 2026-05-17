@@ -1,0 +1,154 @@
+--[[
+    R6 Transformer - Versão Consertada e Otimizada
+    Foco: Executar direto no Delta e funcionar instantaneamente
+--]]
+
+local player = game.Players.LocalPlayer    
+local oldChar = player.Character    
+
+-- Verifica se o personagem existe e se já não foi transformado
+if not oldChar or oldChar:GetAttribute("IsTransformed") then return end 
+
+local oldHum = oldChar:FindFirstChildOfClass("Humanoid")    
+local oldRoot = oldChar:FindFirstChild("HumanoidRootPart")        
+if not oldRoot or not oldHum then return end
+
+-- 1. CRIAR O MODELO R6 USANDO O SEU ID
+local success, r6Asset = pcall(function()
+    return game:GetObjects("rbxassetid://1561389244")[1]
+end)
+
+if not success or not r6Asset then 
+    warn("Falha ao carregar o modelo R6 do ID")
+    return 
+end
+
+-- CORREÇÃO: Joga direto no ReplicatedStorage temporariamente em vez do Terrain
+r6Asset.Parent = game:GetService("ReplicatedStorage")
+local c = r6Asset:Clone()    
+c.Parent = game.Workspace    
+
+-- Posiciona o clone um pouco acima de onde você está
+c:SetPrimaryPartCFrame(oldRoot.CFrame + Vector3.new(0, 2, 0)) 
+r6Asset:Destroy()    
+
+c.Name = player.DisplayName -- Copia o seu Apelido (Display Name)
+oldChar:SetAttribute("IsTransformed", true)
+
+local newHum = c:WaitForChild("Humanoid")
+local r6Root = c:WaitForChild("HumanoidRootPart")
+
+-- 2. COPIAR SKIN COMPLETA
+local desc = oldHum:GetAppliedDescription()    
+newHum:ApplyDescription(desc)
+
+-- 3. TORNAR O R15 INVISÍVEL E "DESATIVADO"
+for _, v in ipairs(oldChar:GetDescendants()) do
+    if v:IsA("BasePart") then
+        v.Transparency = 1
+        v.CanCollide = false
+        v.Anchored = true -- Prende o R15 no lugar para ele não cair no limbo
+    elseif v:IsA("Decal") then
+        v.Transparency = 1
+    end
+end
+
+-- 4. SISTEMA DE ANIMAÇÃO DO R6
+local anims = {
+    idle = "rbxassetid://180435571",
+    walk = "rbxassetid://180426354",
+    jump = "rbxassetid://125750702",
+    fall = "rbxassetid://180436148",
+    climb = "rbxassetid://180436334", -- Subir escada
+    sit = "rbxassetid://178130996",    -- Sentar
+    tool = "rbxassetid://182393478"    -- Animação de levantar a mão
+}
+
+local tracks = {}
+for name, id in pairs(anims) do
+    local a = Instance.new("Animation")
+    a.AnimationId = id
+    tracks[name] = newHum:LoadAnimation(a)
+end
+
+local currentTrack = nil
+local function play(name)
+    if currentTrack ~= tracks[name] then
+        if currentTrack then currentTrack:Stop(0.1) end
+        currentTrack = tracks[name]
+        currentTrack:Play(0.1)
+    end
+end
+
+local animLoop
+animLoop = game:GetService("RunService").RenderStepped:Connect(function()
+    if not c.Parent then animLoop:Disconnect() return end
+    
+    local state = newHum:GetState()
+    local verticalVelocity = r6Root.AssemblyLinearVelocity.Y
+    -- Pega se a ferramenta está na sua mão (dentro do seu personagem antigo)
+    local hasTool = oldChar:FindFirstChildOfClass("Tool")
+    
+    -- Voltando para a estrutura original que você pediu, só que desinvertida!
+    if newHum.Sit then
+        play("sit")
+    elseif state == Enum.HumanoidStateType.Climbing then
+        play("climb")
+        if math.abs(verticalVelocity) > 0.1 then
+            tracks.climb:AdjustSpeed(math.abs(verticalVelocity) * 0.1)
+        else
+            tracks.climb:AdjustSpeed(0) -- Congela se parar na escada
+        end
+    elseif state == Enum.HumanoidStateType.Jumping then
+        play("jump")
+    elseif state == Enum.HumanoidStateType.Freefall then
+        play("fall")
+    elseif newHum.MoveDirection.Magnitude > 0 then
+        play("walk")
+        tracks.walk:AdjustSpeed(newHum.WalkSpeed / 16)
+    else
+        -- AQUI: Se estiver parado com item na mão, levanta o braço. Se não tiver, fica em idle normal.
+        if hasTool then
+            play("tool")
+        else
+            play("idle")
+        end
+    end
+end)
+
+-- 5. MUDAR CONTROLE E CÂMERA PARA O R6
+player.Character = c    
+game.Workspace.CurrentCamera.CameraSubject = newHum    
+
+-- 6. MONITORAMENTO DE MORTE E RESPAWN
+local dying = false
+local deathCheck
+deathCheck = game:GetService("RunService").RenderStepped:Connect(function()    
+    if c.Parent and oldChar.Parent and not dying then    
+        -- Se o novo R6 morrer, o antigo R15 morre para resetar o player de verdade
+        if newHum.Health <= 0 then
+            oldHum.Health = 0
+        end
+
+        -- Se o antigo resetar ou morrer
+        if oldHum.Health <= 0 then
+            dying = true 
+            deathCheck:Disconnect()
+            animLoop:Disconnect()
+            
+            player.Character = oldChar
+            game.Workspace.CurrentCamera.CameraSubject = oldHum
+            
+            task.wait(0.5)
+            
+            if c then c:Destroy() end
+        end
+    else
+        if not dying then
+            deathCheck:Disconnect()
+            if animLoop then animLoop:Disconnect() end
+        end
+    end
+end)
+
+print("Chave guardada! Lógica desinvertida na estrutura certa.")
