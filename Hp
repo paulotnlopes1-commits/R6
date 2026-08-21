@@ -1,154 +1,752 @@
 --[[
-    R6 Transformer - Versão Consertada e Otimizada
-    Foco: Executar direto no Delta e funcionar instantaneamente
---]]
+    R6 Transformer - Delta Edition
+    ============================================================
 
-local player = game.Players.LocalPlayer    
-local oldChar = player.Character    
+    SISTEMAS:
+    - R6 como personagem controlável
+    - R15 invisível
+    - R15 sem colisão
+    - R6/R15 sem colisão entre si
+    - Aparência do R15 aplicada ao R6
+    - Câmera no R6
+    - Idle / Walk / Jump / Fall
+    - Climb com:
+        * subir = animação para frente
+        * parar = congela
+        * descer = animação reversa
+    - Sistema de cadeira / assento
+    - R6 usa a cadeira ORIGINAL
+    - R15 acompanha o estado do R6
+    - Detector de teleporte
+    - R6 acompanha teleporte do R15
+    - Morte / Respawn
+]]
 
--- Verifica se o personagem existe e se já não foi transformado
-if not oldChar or oldChar:GetAttribute("IsTransformed") then return end 
+-- ============================================================
+-- SERVIÇOS
+-- ============================================================
 
-local oldHum = oldChar:FindFirstChildOfClass("Humanoid")    
-local oldRoot = oldChar:FindFirstChild("HumanoidRootPart")        
-if not oldRoot or not oldHum then return end
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
--- 1. CRIAR O MODELO R6 USANDO O SEU ID
+local player = Players.LocalPlayer
+local oldChar = player.Character
+
+-- ============================================================
+-- VALIDAÇÃO
+-- ============================================================
+
+if not oldChar then
+    return
+end
+
+if oldChar:GetAttribute("IsTransformed") then
+    return
+end
+
+local oldHum = oldChar:FindFirstChildOfClass("Humanoid")
+local oldRoot = oldChar:FindFirstChild("HumanoidRootPart")
+
+if not oldHum or not oldRoot then
+    return
+end
+
+-- ============================================================
+-- 1. CARREGAR MODELO R6
+-- ============================================================
+
 local success, r6Asset = pcall(function()
     return game:GetObjects("rbxassetid://1561389244")[1]
 end)
 
-if not success or not r6Asset then 
-    warn("Falha ao carregar o modelo R6 do ID")
-    return 
+if not success or not r6Asset then
+    warn("R6 Transformer: erro ao carregar modelo R6")
+    return
 end
 
--- CORREÇÃO: Joga direto no ReplicatedStorage temporariamente em vez do Terrain
-r6Asset.Parent = game:GetService("ReplicatedStorage")
-local c = r6Asset:Clone()    
-c.Parent = game.Workspace    
+r6Asset.Parent = ReplicatedStorage
 
--- Posiciona o clone um pouco acima de onde você está
-c:SetPrimaryPartCFrame(oldRoot.CFrame + Vector3.new(0, 2, 0)) 
-r6Asset:Destroy()    
+local c = r6Asset:Clone()
 
-c.Name = player.DisplayName -- Copia o seu Apelido (Display Name)
+r6Asset:Destroy()
+
+c.Name = player.DisplayName
+c.Parent = workspace
+
+local r6Root = c:FindFirstChild("HumanoidRootPart")
+local newHum = c:FindFirstChildOfClass("Humanoid")
+
+if not r6Root or not newHum then
+    warn("R6 Transformer: modelo R6 inválido")
+    c:Destroy()
+    return
+end
+
+c.PrimaryPart = r6Root
+
+c:SetPrimaryPartCFrame(
+    oldRoot.CFrame + Vector3.new(0, 1, 0)
+)
+
 oldChar:SetAttribute("IsTransformed", true)
+c:SetAttribute("IsR6Visual", true)
 
-local newHum = c:WaitForChild("Humanoid")
-local r6Root = c:WaitForChild("HumanoidRootPart")
+-- ============================================================
+-- 2. R15 INVISÍVEL / SEM FÍSICA
+-- ============================================================
 
--- 2. COPIAR SKIN COMPLETA
-local desc = oldHum:GetAppliedDescription()    
-newHum:ApplyDescription(desc)
+local function disableR15Physics(char)
 
--- 3. TORNAR O R15 INVISÍVEL E "DESATIVADO"
-for _, v in ipairs(oldChar:GetDescendants()) do
-    if v:IsA("BasePart") then
-        v.Transparency = 1
-        v.CanCollide = false
-        v.Anchored = true -- Prende o R15 no lugar para ele não cair no limbo
-    elseif v:IsA("Decal") then
-        v.Transparency = 1
+    for _, obj in ipairs(char:GetDescendants()) do
+
+        if obj:IsA("BasePart") then
+
+            obj.Transparency = 1
+
+            obj.CanCollide = false
+            obj.CanTouch = false
+            obj.CanQuery = false
+
+            obj.Massless = true
+
+            obj.AssemblyLinearVelocity = Vector3.zero
+            obj.AssemblyAngularVelocity = Vector3.zero
+
+        elseif obj:IsA("Decal") or obj:IsA("Texture") then
+
+            obj.Transparency = 1
+        end
     end
 end
 
--- 4. SISTEMA DE ANIMAÇÃO DO R6
+disableR15Physics(oldChar)
+
+-- Se o R15 receber alguma peça depois do início
+oldChar.DescendantAdded:Connect(function(obj)
+
+    if obj:IsA("BasePart") then
+
+        obj.Transparency = 1
+
+        obj.CanCollide = false
+        obj.CanTouch = false
+        obj.CanQuery = false
+
+        obj.Massless = true
+
+    elseif obj:IsA("Decal") or obj:IsA("Texture") then
+
+        obj.Transparency = 1
+    end
+end)
+
+-- IMPORTANTE:
+-- Não deixamos PlatformStand permanente,
+-- porque isso atrapalharia o sistema de assento.
+
+oldHum.AutoRotate = false
+oldHum.PlatformStand = false
+
+-- ============================================================
+-- 3. NO COLLISION R6 <-> R15
+-- ============================================================
+
+local r6Parts = {}
+local r15Parts = {}
+
+for _, obj in ipairs(c:GetDescendants()) do
+
+    if obj:IsA("BasePart") then
+
+        table.insert(r6Parts, obj)
+
+        obj.CanCollide = true
+        obj.CanTouch = true
+        obj.CanQuery = true
+    end
+end
+
+for _, obj in ipairs(oldChar:GetDescendants()) do
+
+    if obj:IsA("BasePart") then
+
+        table.insert(r15Parts, obj)
+
+        obj.CanCollide = false
+        obj.CanTouch = false
+        obj.CanQuery = false
+
+        obj.Massless = true
+    end
+end
+
+-- Impede fisicamente qualquer colisão entre os dois rigs.
+
+for _, r6Part in ipairs(r6Parts) do
+
+    for _, r15Part in ipairs(r15Parts) do
+
+        local noCollision =
+            Instance.new("NoCollisionConstraint")
+
+        noCollision.Name = "R6_R15_NoCollision"
+
+        noCollision.Part0 = r6Part
+        noCollision.Part1 = r15Part
+
+        noCollision.Parent = r6Part
+    end
+end
+
+-- ============================================================
+-- 4. COPIAR APARÊNCIA
+-- ============================================================
+
+pcall(function()
+
+    local description =
+        oldHum:GetAppliedDescription()
+
+    if description then
+        newHum:ApplyDescription(description)
+    end
+
+end)
+
+-- ============================================================
+-- 5. TRANSFORMAR CHARACTER / CÂMERA
+-- ============================================================
+
+player.Character = c
+
+workspace.CurrentCamera.CameraType =
+    Enum.CameraType.Custom
+
+workspace.CurrentCamera.CameraSubject =
+    newHum
+
+-- ============================================================
+-- 6. ANIMATOR
+-- ============================================================
+
+local animator =
+    newHum:FindFirstChildOfClass("Animator")
+
+if not animator then
+
+    animator = Instance.new("Animator")
+    animator.Parent = newHum
+
+end
+
+-- ============================================================
+-- 7. ANIMAÇÕES
+-- ============================================================
+
 local anims = {
+
     idle = "rbxassetid://180435571",
+
     walk = "rbxassetid://180426354",
+
     jump = "rbxassetid://125750702",
+
     fall = "rbxassetid://180436148",
-    climb = "rbxassetid://180436334", -- Subir escada
-    sit = "rbxassetid://178130996",    -- Sentar
-    tool = "rbxassetid://182393478"    -- Animação de levantar a mão
+
+    climb = "rbxassetid://180436334",
+
+    sit = "rbxassetid://178130996",
+
+    tool = "rbxassetid://182393478"
 }
 
 local tracks = {}
+
+local FADE_TIME = 0.25
+
 for name, id in pairs(anims) do
-    local a = Instance.new("Animation")
-    a.AnimationId = id
-    tracks[name] = newHum:LoadAnimation(a)
+
+    local animation =
+        Instance.new("Animation")
+
+    animation.Name =
+        "R6_" .. name
+
+    animation.AnimationId = id
+
+    local ok, track =
+        pcall(function()
+
+            return animator:LoadAnimation(animation)
+
+        end)
+
+    if ok and track then
+
+        track.Priority =
+            Enum.AnimationPriority.Action
+
+        tracks[name] = track
+
+    else
+
+        warn(
+            "R6 Transformer: não foi possível carregar:",
+            name
+        )
+    end
 end
+
+-- ============================================================
+-- 8. CONTROLE DAS ANIMAÇÕES
+-- ============================================================
 
 local currentTrack = nil
-local function play(name)
-    if currentTrack ~= tracks[name] then
-        if currentTrack then currentTrack:Stop(0.1) end
-        currentTrack = tracks[name]
-        currentTrack:Play(0.1)
+
+local function playAnimation(name)
+
+    local track = tracks[name]
+
+    if not track then
+        return
+    end
+
+    if currentTrack == track then
+        return
+    end
+
+    if currentTrack then
+
+        pcall(function()
+
+            currentTrack:Stop(FADE_TIME)
+
+        end)
+    end
+
+    currentTrack = track
+
+    pcall(function()
+
+        track:Play(FADE_TIME)
+
+    end)
+end
+
+-- ============================================================
+-- 9. SISTEMA DE TELEPORTE
+-- ============================================================
+
+local lastR15CFrame =
+    oldRoot.CFrame
+
+local TELEPORT_THRESHOLD = 20
+
+local function checkR15Teleport()
+
+    if not oldRoot or not oldRoot.Parent then
+        return false
+    end
+
+    if not r6Root or not r6Root.Parent then
+        return false
+    end
+
+    local currentCFrame =
+        oldRoot.CFrame
+
+    local distance =
+        (
+            currentCFrame.Position
+            - lastR15CFrame.Position
+        ).Magnitude
+
+    if distance >= TELEPORT_THRESHOLD then
+
+        -- O servidor/jogo levou o R15 para outro lugar.
+        -- O R6 acompanha.
+
+        r6Root.CFrame =
+            currentCFrame
+
+        r6Root.AssemblyLinearVelocity =
+            Vector3.zero
+
+        r6Root.AssemblyAngularVelocity =
+            Vector3.zero
+
+        lastR15CFrame =
+            currentCFrame
+
+        return true
+    end
+
+    lastR15CFrame =
+        currentCFrame
+
+    return false
+end
+
+-- ============================================================
+-- 10. SISTEMA DE ASSENTO
+-- ============================================================
+
+local currentSeat = nil
+
+local function isValidSeat(part)
+
+    if not part then
+        return false
+    end
+
+    return (
+        part:IsA("Seat")
+        or part:IsA("VehicleSeat")
+    )
+end
+
+local function updateSeatSystem()
+
+    local seat =
+        newHum.SeatPart
+
+    -- ========================================================
+    -- R6 ESTÁ SENTADO
+    -- ========================================================
+
+    if isValidSeat(seat) then
+
+        if currentSeat ~= seat then
+
+            currentSeat = seat
+
+            -- Garante que o R15 acompanhe imediatamente
+            -- o momento em que o R6 sentou.
+
+            if oldRoot and r6Root then
+
+                oldRoot.CFrame =
+                    r6Root.CFrame
+
+                oldRoot.AssemblyLinearVelocity =
+                    Vector3.zero
+
+                oldRoot.AssemblyAngularVelocity =
+                    Vector3.zero
+            end
+
+            -- O R15 também fica no estado sentado
+            -- internamente. Ele continua invisível.
+
+            pcall(function()
+                oldHum.Sit = true
+            end)
+        end
+
+        return true
+    end
+
+    -- ========================================================
+    -- R6 LEVANTOU
+    -- ========================================================
+
+    if currentSeat then
+
+        currentSeat = nil
+
+        pcall(function()
+            oldHum.Sit = false
+        end)
+    end
+
+    return false
+end
+
+-- ============================================================
+-- 11. ANIMAÇÃO DA ESCADA
+-- ============================================================
+
+local function updateClimbAnimation()
+
+    local climbTrack =
+        tracks.climb
+
+    if not climbTrack then
+        return
+    end
+
+    playAnimation("climb")
+
+    local moveY =
+        newHum.MoveDirection.Y
+
+    local velocityY =
+        r6Root.AssemblyLinearVelocity.Y
+
+    local direction = 0
+
+    -- Subindo
+    if moveY > 0.05
+        or velocityY > 0.15 then
+
+        direction = 1
+
+    -- Descendo
+    elseif moveY < -0.05
+        or velocityY < -0.15 then
+
+        direction = -1
+
+    -- Parado
+    else
+
+        direction = 0
+    end
+
+    if direction > 0 then
+
+        -- Animação normal
+        climbTrack:AdjustSpeed(1)
+
+    elseif direction < 0 then
+
+        -- Animação reversa
+        climbTrack:AdjustSpeed(-1)
+
+    else
+
+        -- Congela exatamente no frame atual
+        climbTrack:AdjustSpeed(0)
     end
 end
 
-local animLoop
-animLoop = game:GetService("RunService").RenderStepped:Connect(function()
-    if not c.Parent then animLoop:Disconnect() return end
-    
-    local state = newHum:GetState()
-    local verticalVelocity = r6Root.AssemblyLinearVelocity.Y
-    -- Pega se a ferramenta está na sua mão (dentro do seu personagem antigo)
-    local hasTool = oldChar:FindFirstChildOfClass("Tool")
-    
-    -- Voltando para a estrutura original que você pediu, só que desinvertida!
-    if newHum.Sit then
-        play("sit")
-    elseif state == Enum.HumanoidStateType.Climbing then
-        play("climb")
-        if math.abs(verticalVelocity) > 0.1 then
-            tracks.climb:AdjustSpeed(math.abs(verticalVelocity) * 0.1)
-        else
-            tracks.climb:AdjustSpeed(0) -- Congela se parar na escada
-        end
-    elseif state == Enum.HumanoidStateType.Jumping then
-        play("jump")
-    elseif state == Enum.HumanoidStateType.Freefall then
-        play("fall")
-    elseif newHum.MoveDirection.Magnitude > 0 then
-        play("walk")
-        tracks.walk:AdjustSpeed(newHum.WalkSpeed / 16)
-    else
-        -- AQUI: Se estiver parado com item na mão, levanta o braço. Se não tiver, fica em idle normal.
-        if hasTool then
-            play("tool")
-        else
-            play("idle")
-        end
+-- ============================================================
+-- 12. MORTE / RESPAWN
+-- ============================================================
+
+local isDying = false
+local renderLoop
+
+newHum.Died:Connect(function()
+
+    if isDying then
+        return
+    end
+
+    isDying = true
+
+    pcall(function()
+
+        oldHum.Health = 0
+
+    end)
+
+    if renderLoop then
+
+        renderLoop:Disconnect()
+        renderLoop = nil
+
     end
 end)
 
--- 5. MUDAR CONTROLE E CÂMERA PARA O R6
-player.Character = c    
-game.Workspace.CurrentCamera.CameraSubject = newHum    
+player.CharacterAdded:Connect(function()
 
--- 6. MONITORAMENTO DE MORTE E RESPAWN
-local dying = false
-local deathCheck
-deathCheck = game:GetService("RunService").RenderStepped:Connect(function()    
-    if c.Parent and oldChar.Parent and not dying then    
-        -- Se o novo R6 morrer, o antigo R15 morre para resetar o player de verdade
-        if newHum.Health <= 0 then
-            oldHum.Health = 0
-        end
+    if c and c.Parent then
 
-        -- Se o antigo resetar ou morrer
-        if oldHum.Health <= 0 then
-            dying = true 
-            deathCheck:Disconnect()
-            animLoop:Disconnect()
-            
-            player.Character = oldChar
-            game.Workspace.CurrentCamera.CameraSubject = oldHum
-            
-            task.wait(0.5)
-            
-            if c then c:Destroy() end
-        end
-    else
-        if not dying then
-            deathCheck:Disconnect()
-            if animLoop then animLoop:Disconnect() end
-        end
+        pcall(function()
+
+            c:Destroy()
+
+        end)
     end
 end)
 
-print("Chave guardada! Lógica desinvertida na estrutura certa.")
+-- ============================================================
+-- 13. LOOP PRINCIPAL
+-- ============================================================
+
+renderLoop =
+    RunService.RenderStepped:Connect(function()
+
+        if isDying then
+            return
+        end
+
+        if not c or not c.Parent then
+            return
+        end
+
+        if not oldChar or not oldChar.Parent then
+            return
+        end
+
+        if not r6Root or not r6Root.Parent then
+            return
+        end
+
+        if not oldRoot or not oldRoot.Parent then
+            return
+        end
+
+        -- ====================================================
+        -- TELEPORTE
+        -- ====================================================
+
+        local teleported =
+            checkR15Teleport()
+
+        -- ====================================================
+        -- ASSENTO
+        -- ====================================================
+
+        local isSeated =
+            updateSeatSystem()
+
+        -- ====================================================
+        -- SINCRONIZAÇÃO
+        -- ====================================================
+
+        if not teleported then
+
+            -- Em condições normais o R6 é o corpo principal.
+            -- O R15 acompanha.
+
+            oldRoot.CFrame =
+                r6Root.CFrame
+
+        end
+
+        oldRoot.AssemblyLinearVelocity =
+            Vector3.zero
+
+        oldRoot.AssemblyAngularVelocity =
+            Vector3.zero
+
+        lastR15CFrame =
+            oldRoot.CFrame
+
+        -- ====================================================
+        -- GARANTIR R15 FANTASMA
+        -- ====================================================
+
+        for _, part in ipairs(r15Parts) do
+
+            if part and part.Parent then
+
+                part.CanCollide = false
+                part.CanTouch = false
+                part.CanQuery = false
+                part.Massless = true
+
+            end
+        end
+
+        -- ====================================================
+        -- ANIMAÇÕES
+        -- ====================================================
+
+        local state =
+            newHum:GetState()
+
+        -- ====================================================
+        -- SENTADO
+        -- ====================================================
+
+        if isSeated then
+
+            playAnimation("sit")
+
+        -- ====================================================
+        -- ESCADA
+        -- ====================================================
+
+        elseif state ==
+            Enum.HumanoidStateType.Climbing then
+
+            updateClimbAnimation()
+
+        -- ====================================================
+        -- PULO
+        -- ====================================================
+
+        elseif state ==
+            Enum.HumanoidStateType.Jumping then
+
+            playAnimation("jump")
+
+        -- ====================================================
+        -- QUEDA
+        -- ====================================================
+
+        elseif state ==
+            Enum.HumanoidStateType.Freefall then
+
+            playAnimation("fall")
+
+        -- ====================================================
+        -- ANDANDO
+        -- ====================================================
+
+        elseif newHum.MoveDirection.Magnitude > 0 then
+
+            playAnimation("walk")
+
+            if tracks.walk then
+
+                tracks.walk:AdjustSpeed(
+                    math.max(
+                        newHum.WalkSpeed / 16,
+                        0.1
+                    )
+                )
+
+            end
+
+        -- ====================================================
+        -- PARADO
+        -- ====================================================
+
+        else
+
+            if c:FindFirstChildOfClass("Tool") then
+
+                playAnimation("tool")
+
+            else
+
+                playAnimation("idle")
+
+            end
+        end
+    end)
+
+-- ============================================================
+-- 14. GARANTIA DA CÂMERA
+-- ============================================================
+
+task.defer(function()
+
+    if c and c.Parent and newHum then
+
+        workspace.CurrentCamera.CameraType =
+            Enum.CameraType.Custom
+
+        workspace.CurrentCamera.CameraSubject =
+            newHum
+    end
+end)
+
+-- ============================================================
+-- FINAL
+-- ============================================================
+
+print("==========================================")
+print("R6 Transformer carregado.")
+print("R6 controlável: OK")
+print("R15 invisível: OK")
+print("Colisão R6/R15: BLOQUEADA")
+print("Escada: OK")
+print("Teleporte R6/R15: ATIVO")
+print("Sistema de assento: ATIVO")
+print("==========================================")
